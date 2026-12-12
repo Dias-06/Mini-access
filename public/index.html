@@ -1,0 +1,116 @@
+<!doctype html>
+<html lang="ru">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Mini Assess</title>
+<style>
+  body { font-family: system-ui, sans-serif; max-width: 640px; margin: 2rem auto; padding: 0 1rem; color: #222; }
+  input, textarea, button { font: inherit; padding: .5rem; margin: .25rem 0; width: 100%; box-sizing: border-box; }
+  button { width: auto; cursor: pointer; }
+  textarea { height: 10rem; font-family: monospace; }
+  .card { border: 1px solid #ddd; border-radius: 8px; padding: 1rem; margin: 1rem 0; }
+  .err { color: #c00; }
+</style>
+</head>
+<body>
+<h1>Mini Assess</h1>
+<div id="app"></div>
+<script>
+const app = document.getElementById('app');
+let token = localStorage.getItem('token');
+
+// Весь пользовательский текст выводим через textContent, а не innerHTML (защита от XSS)
+function h(tag, props = {}, ...children) {
+  const el = document.createElement(tag);
+  Object.assign(el, props);
+  el.append(...children);
+  return el;
+}
+async function api(path, method = 'GET', body) {
+  const res = await fetch(path, {
+    method,
+    headers: { 'Content-Type': 'application/json', ...(token && { Authorization: 'Bearer ' + token }) },
+    body: body && JSON.stringify(body),
+  });
+  const data = await res.json().catch(() => ({}));
+  if (!res.ok) throw new Error(data.error || 'error');
+  return data;
+}
+const render = (...nodes) => app.replaceChildren(...nodes);
+
+// ---------- Кандидат: /?t=ID ----------
+async function candidateView(id) {
+  const test = await api('/api/public/tests/' + id);
+  const name = h('input', { placeholder: 'Имя' });
+  const email = h('input', { placeholder: 'Email', type: 'email' });
+  const msg = h('p', { className: 'err' });
+  const qs = test.questions.map(q => {
+    const group = 'q' + q.id;
+    return h('div', { className: 'card' }, h('b', {}, q.text),
+      ...q.options.map((o, i) => h('div', {}, h('label', {}, h('input', { type: 'radio', name: group, value: i, style: 'width:auto' }), ' ' + o))));
+  });
+  const send = h('button', { onclick: async () => {
+    const answers = test.questions.map(q => {
+      const c = document.querySelector(`input[name=q${q.id}]:checked`);
+      return c ? Number(c.value) : -1;
+    });
+    try {
+      const r = await api(`/api/public/tests/${id}/submit`, 'POST', { name: name.value, email: email.value, answers });
+      render(h('h2', {}, `Готово! Результат: ${r.score} / ${r.total}`));
+    } catch (e) { msg.textContent = e.message; }
+  } }, 'Отправить');
+  render(h('h2', {}, test.title), name, email, ...qs, send, msg);
+}
+
+// ---------- HR ----------
+function authView() {
+  const email = h('input', { placeholder: 'Email' });
+  const pass = h('input', { placeholder: 'Пароль (8+)', type: 'password' });
+  const msg = h('p', { className: 'err' });
+  const go = path => async () => {
+    try {
+      const r = await api('/api/auth/' + path, 'POST', { email: email.value, password: pass.value });
+      if (r.token) { token = r.token; localStorage.setItem('token', token); dashboard(); }
+      else msg.textContent = 'Зарегистрирован, теперь войдите';
+    } catch (e) { msg.textContent = e.message; }
+  };
+  render(h('h2', {}, 'Вход для HR'), email, pass, h('button', { onclick: go('login') }, 'Войти'), ' ',
+    h('button', { onclick: go('register') }, 'Регистрация'), msg);
+}
+
+const SAMPLE = JSON.stringify({
+  title: 'JS basics',
+  questions: [{ text: 'typeof null?', options: ['null', 'object', 'undefined'], correct: 1 }],
+}, null, 2);
+
+async function dashboard() {
+  try {
+    const tests = await api('/api/tests');
+    const ta = h('textarea', { value: SAMPLE });
+    const msg = h('p', { className: 'err' });
+    const list = h('div');
+    for (const t of tests) {
+      const out = h('div');
+      const link = location.origin + '/?t=' + t.id;
+      list.append(h('div', { className: 'card' }, h('b', {}, t.title), h('div', {}, 'Ссылка для кандидата: ', h('a', { href: link }, link)),
+        h('button', { onclick: async () => {
+          const rows = await api(`/api/tests/${t.id}/results`);
+          out.replaceChildren(...rows.map(r => h('div', {}, `${r.name} (${r.email}) — ${r.score}/${r.total} `,
+            h('button', { onclick: async () => { await api('/api/results/' + r.id, 'DELETE'); dashboard(); } }, 'удалить'))));
+        } }, 'Результаты'), out));
+    }
+    render(h('h2', {}, 'Мои тесты'), list, h('h3', {}, 'Новый тест (JSON)'), ta,
+      h('button', { onclick: async () => {
+        try { await api('/api/tests', 'POST', JSON.parse(ta.value)); dashboard(); }
+        catch (e) { msg.textContent = e.message; }
+      } }, 'Создать'), ' ',
+      h('button', { onclick: () => { localStorage.removeItem('token'); token = null; authView(); } }, 'Выйти'), msg);
+  } catch { authView(); }
+}
+
+const id = new URLSearchParams(location.search).get('t');
+id ? candidateView(id) : (token ? dashboard() : authView());
+</script>
+</body>
+</html>
